@@ -1,0 +1,7 @@
+[package]
+name = "versioning-api"
+version = "1.0.0-SNAPSHOT"
+edition = "2024"
+
+[lib]
+path = "src/lib.rs"

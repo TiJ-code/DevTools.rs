@@ -1,0 +1,7 @@
+[package]
+name = "changelog-tool"
+version = "1.0.0-SNAPSHOT"
+edition = "2024"
+
+[dependencies]
+versioning-api = { path = "../versioning-api" }
