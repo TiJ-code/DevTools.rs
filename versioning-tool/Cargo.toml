@@ -4,4 +4,9 @@ version = "1.0.0-SNAPSHOT"
 edition = "2024"
 
 [dependencies]
+quick-xml = { version = "0.42.0" , features = ["serialize"]}
+serde = { version = "1.0.230", features = ["derive"] }
+libxml = "0.3.28"
+thiserror = "2.0.21"
+regex = "1.13.2"
 versioning-api = { path = "../versioning-api" }
