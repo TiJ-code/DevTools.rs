@@ -5,3 +5,7 @@ edition = "2024"
 
 [lib]
 path = "src/lib.rs"
+
+[dependencies]
+regex = "1.13.2"
+thiserror = "2.0.21"
