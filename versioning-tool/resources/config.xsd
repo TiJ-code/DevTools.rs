@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" elementFormDefault="qualified">
+
+    <!-- Root element -->
+    <xs:element name="config" type="ConfigType"/>
+
+    <!-- Type definitions -->
+    <xs:complexType name="ConfigType">
+        <xs:sequence>
+            <xs:element name="phases" type="PhasesType"/>
+            <xs:choice minOccurs="0">
+                <xs:element name="rules" type="VersioningType"/>
+                <xs:element name="versioning" type="VersioningType"/>
+            </xs:choice>
+        </xs:sequence>
+        <xs:attribute name="version" type="xs:string" use="required"/>
+    </xs:complexType>
+
+    <xs:complexType name="VersioningType">
+        <xs:sequence>
+            <xs:element name="rule" type="RuleType" maxOccurs="unbounded"/>
+        </xs:sequence>
+    </xs:complexType>
+
+    <xs:complexType name="RuleType">
+        <xs:sequence>
+            <xs:element name="filename" type="RegexType"/>
+            <xs:element name="version" type="VersionType"/>
+        </xs:sequence>
+        <xs:attribute name="name" type="xs:string" use="required"/>
+        <xs:attribute name="root" type="xs:string" use="optional"/>
+    </xs:complexType>
+
+    <xs:complexType name="VersionType">
+        <xs:attribute name="regex" type="xs:string" use="optional"/>
+        <xs:attribute name="xpath" type="xs:string" use="optional"/>
+        <xs:attribute name="xpath.prefix" type="xs:string" use="optional"/>
+        <xs:attribute name="xpath.uri" type="xs:string" use="optional"/>
+    </xs:complexType>
+
+    <xs:complexType name="RegexType">
+        <xs:attribute name="regex" type="xs:string" use="required"/>
+        <xs:attribute name="root" type="xs:string" use="optional"/>
+    </xs:complexType>
+
+    <xs:complexType name="PhasesType">
+        <xs:sequence>
+            <xs:element name="phase" type="PhaseType" maxOccurs="unbounded"/>
+        </xs:sequence>
+        <xs:attribute name="initialId" type="xs:string" use="required"/>
+    </xs:complexType>
+
+    <xs:complexType name="PhaseType">
+        <xs:sequence>
+            <xs:element name="name" type="xs:string"/>
+            <xs:element name="next" type="NextType"/>
+            <xs:element name="formats" type="FormatsType"/>
+        </xs:sequence>
+        <xs:attribute name="id" type="xs:string" use="required"/>
+    </xs:complexType>
+
+    <xs:complexType name="NextType">
+        <xs:attribute name="id" type="xs:string" use="optional"/>
+    </xs:complexType>
+
+    <xs:complexType name="FormatsType">
+        <xs:sequence>
+            <xs:element name="format" type="FormatType" maxOccurs="unbounded"/>
+        </xs:sequence>
+    </xs:complexType>
+
+    <xs:complexType name="FormatType" mixed="true">
+        <xs:choice minOccurs="0" maxOccurs="unbounded">
+            <xs:element name="text" type="xs:string"/>
+            <xs:element name="if" type="ConditionalType"/>
+            <xs:element name="else-if" type="ConditionalType"/>
+            <xs:element name="else" type="TextType"/>
+        </xs:choice>
+        <xs:attribute name="type" type="FormatTypeEnum" use="required"/>
+    </xs:complexType>
+
+    <xs:complexType name="ConditionalType">
+        <xs:sequence>
+            <xs:element name="text" type="xs:string"/>
+        </xs:sequence>
+        <xs:attribute name="test" type="xs:string" use="required"/>
+    </xs:complexType>
+
+    <xs:complexType name="TextType" mixed="true">
+        <xs:sequence>
+            <xs:element name="text" type="xs:string"/>
+        </xs:sequence>
+    </xs:complexType>
+
+    <xs:simpleType name="FormatTypeEnum">
+        <xs:restriction base="xs:string">
+            <xs:enumeration value="display"/>
+            <xs:enumeration value="file"/>
+        </xs:restriction>
+    </xs:simpleType>
+
+</xs:schema>
