@@ -1,5 +1,4 @@
 use crate::config::ConfigError;
-use libxml::{parser::Parser, tree::SaveOptions};
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -179,13 +178,13 @@ fn extract_version(
     content: &str
 ) -> Result<String, StateError> {
     if let Some(xpath) = &rule.xpath {
-        let document = Parser::default().parse_string(content).map_err(|_error| {
-            StateError::VersionNotFound { path: path.to_path_buf() }
+        let regex = xpath_regex(xpath).ok_or_else(|| StateError::VersionNotFound {
+            path: path.to_path_buf()
         })?;
-        let nodes = document.as_node().findnodes(xpath).map_err(|_| {
-            StateError::VersionNotFound { path: path.to_path_buf() }
+        let captures = regex.captures(content).ok_or_else(|| StateError::VersionNotFound {
+            path: path.to_path_buf()
         })?;
-        let value = nodes.first().map(|node| node.get_content()).ok_or_else(|| {
+        let value = captures.get(1).map(|capture| capture.as_str().to_owned()).ok_or_else(|| {
             StateError::VersionNotFound { path: path.to_path_buf() }
         })?;
         return Ok(format!("{}{}{}", rule.xpath_prefix.as_deref().unwrap_or(""), value, rule.xpath_uri.as_deref().unwrap_or("")));
@@ -218,21 +217,23 @@ fn replace_version(
     replacement: &str
 ) -> Result<String, StateError> {
     if let Some(xpath) = &rule.xpath {
-        let document = Parser::default().parse_string(content).map_err(|error| {
-            StateError::WriteFailed { path: path.to_path_buf(), reason: error.to_string() }
+        let regex = xpath_regex(xpath).ok_or_else(|| StateError::WriteFailed {
+            path: path.to_path_buf(),
+            reason: "unsupported XPath expression".to_owned()
         })?;
-        let mut nodes = document.as_node().findnodes(xpath).map_err(|_| {
-            StateError::WriteFailed { path: path.to_path_buf(), reason: "XPath did not match".to_owned() }
-        })?;
-        let node = nodes.first_mut().ok_or_else(|| StateError::WriteFailed {
+        let captures = regex.captures(content).ok_or_else(|| StateError::WriteFailed {
             path: path.to_path_buf(),
             reason: "XPath did not match".to_owned()
         })?;
-        node.set_content(replacement).map_err(|error| StateError::WriteFailed {
+        let capture = captures.get(1).ok_or_else(|| StateError::WriteFailed {
             path: path.to_path_buf(),
-            reason: error.to_string()
+            reason: "XPath did not capture text".to_owned()
         })?;
-        return Ok(document.to_string_with_options(SaveOptions::default()));
+        let mut result = String::with_capacity(content.len() + replacement.len());
+        result.push_str(&content[..capture.start()]);
+        result.push_str(replacement);
+        result.push_str(&content[capture.end()..]);
+        return Ok(result);
     }
 
     let regex: &Regex = rule.version_regex.as_ref().ok_or_else(|| {
@@ -272,4 +273,24 @@ fn format_matches(format: &str, value: &str) -> bool {
     Regex::new(&format!("^{escaped}$"))
         .map(|regex| regex.is_match(value.trim()))
         .unwrap_or(false)
+}
+
+fn xpath_regex(xpath: &str) -> Option<Regex> {
+    let segments = xpath.split('/').filter(|segment| !segment.is_empty()).collect::<Vec<_>>();
+    if segments.is_empty() || segments.iter().any(|segment| !segment.chars().all(|character| character.is_ascii_alphanumeric() || character == '_' || character == '-')) {
+        return None;
+    }
+
+    let mut pattern = String::from("(?s)");
+    for (index, segment) in segments.iter().enumerate() {
+        pattern.push_str(&format!(r"<{}\b[^>]*>", regex::escape(segment)));
+        if index + 1 == segments.len() {
+            pattern.push_str(r"\s*([^<]*?)\s*</");
+            pattern.push_str(&regex::escape(segment));
+            pattern.push('>');
+        } else {
+            pattern.push_str(".*?");
+        }
+    }
+    Regex::new(&pattern).ok()
 }
