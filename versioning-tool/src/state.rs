@@ -1,9 +1,10 @@
 use crate::config::ConfigError;
+use libxml::{parser::Parser, tree::SaveOptions};
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 use thiserror::Error;
-use versioning_api::{NumericVersion, VersionState, VersioningConfig, VersioningRule};
+use versioning_api::{render, NumericVersion, RenderFormat, VersionState, VersioningConfig, VersioningRule};
 
 #[derive(Debug, Error)]
 pub enum StateError {
@@ -16,9 +17,6 @@ pub enum StateError {
     #[error("no configured version file matched")]
     NoMatchingFile,
 
-    #[error("multiple configured files matched: {0}")]
-    MultipleMatches(String),
-
     #[error("could not extract a version from {path}")]
     VersionNotFound {
         path: PathBuf
@@ -29,11 +27,6 @@ pub enum StateError {
         path: PathBuf,
         value: String,
         reason: String
-    },
-
-    #[error("version rule `{rule}` requires XPath extraction, which is not implemented yet lol")]
-    XPathNotImplemented {
-        rule: String
     },
 
     #[error("cannot write version to {path}: {reason}")]
@@ -61,39 +54,39 @@ impl VersionStore {
     ) -> Result<VersionState, StateError> {
         let matches = self.find_matches(config)?;
 
-        let (rule, path) = match matches.as_slice() {
-            [] => return Err(StateError::NoMatchingFile),
-            [(rule, path)] => (rule, path),
-            many => {
-                let paths = many
-                    .iter()
-                    .map(|(_, path)| path.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ");
+        let (first_rule, first_path) = matches.first().ok_or(StateError::NoMatchingFile)?;
+        let first_content = fs::read_to_string(first_path)?;
+        let version = extract_version(first_rule, first_path, &first_content)?;
 
-                return Err(StateError::MultipleMatches(paths));
+        for (rule, path) in matches.iter().skip(1) {
+            let content = fs::read_to_string(path)?;
+            let other = extract_version(rule, path, &content)?;
+            if other.trim() != version.trim() {
+                return Err(StateError::InvalidVersion {
+                    path: path.clone(),
+                    value: other,
+                    reason: format!("does not agree with {}", first_path.display())
+                });
             }
-        };
-
-        let content = fs::read_to_string(path)?;
-        let version = extract_version(rule, path, &content)?;
+        }
 
         let numeric: NumericVersion = version
             .trim()
             .trim_end_matches("-SNAPSHOT")
             .parse::<NumericVersion>()
             .map_err(|reason| StateError::InvalidVersion {
-                path: path.clone(),
+                path: first_path.clone(),
                 value: version.clone(),
                 reason
             })?;
 
         let snapshot = version.trim().ends_with("-SNAPSHOT");
 
-        let phase = config
-            .initial_phase()
+        let phase = config.phases.values()
+            .find(|phase| format_matches(&phase.file_format, &version))
+            .or_else(|| config.initial_phase())
             .ok_or_else(|| StateError::WriteFailed {
-                path: path.clone(),
+                path: first_path.clone(),
                 reason: format!(
                     "initial phase '{}' does not exist",
                     config.initial_phase_id
@@ -115,27 +108,20 @@ impl VersionStore {
     ) -> Result<(), StateError> {
         let matches = self.find_matches(config)?;
 
-        let (rule, path) = match matches.as_slice() {
-            [] => return Err(StateError::NoMatchingFile),
-            [(rule, path)] => (rule, path),
-            many => {
-                let paths = many
-                    .iter()
-                    .map(|(_, path)| path.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ");
+        if matches.is_empty() {
+            return Err(StateError::NoMatchingFile);
+        }
 
-                return Err(StateError::MultipleMatches(paths));
-            }
-        };
-
-        let original = fs::read_to_string(path)?;
-        let updated = replace_version(rule, path, &original, &state.value())?;
-
-        return fs::write(path, updated).map_err(|error| StateError::WriteFailed {
-            path: path.clone(),
-            reason: error.to_string()
-        });
+        let replacement = render(state, RenderFormat::File);
+        for (rule, path) in matches {
+            let original = fs::read_to_string(&path)?;
+            let updated = replace_version(rule, &path, &original, &replacement)?;
+            fs::write(&path, updated).map_err(|error| StateError::WriteFailed {
+                path: path.clone(),
+                reason: error.to_string()
+            })?;
+        }
+        Ok(())
     }
 
     fn find_matches<'a>(&self, config: &'a VersioningConfig) -> Result<Vec<(&'a VersioningRule, PathBuf)>, StateError> {
@@ -192,10 +178,17 @@ fn extract_version(
     path: &Path,
     content: &str
 ) -> Result<String, StateError> {
-    if rule.use_xpath() {
-        return Err(StateError::XPathNotImplemented {
-            rule: rule.name.clone(),
-        });
+    if let Some(xpath) = &rule.xpath {
+        let document = Parser::default().parse_string(content).map_err(|_error| {
+            StateError::VersionNotFound { path: path.to_path_buf() }
+        })?;
+        let nodes = document.as_node().findnodes(xpath).map_err(|_| {
+            StateError::VersionNotFound { path: path.to_path_buf() }
+        })?;
+        let value = nodes.first().map(|node| node.get_content()).ok_or_else(|| {
+            StateError::VersionNotFound { path: path.to_path_buf() }
+        })?;
+        return Ok(format!("{}{}{}", rule.xpath_prefix.as_deref().unwrap_or(""), value, rule.xpath_uri.as_deref().unwrap_or("")));
     }
 
     let regex = rule.version_regex.as_ref().ok_or_else(|| {
@@ -224,10 +217,22 @@ fn replace_version(
     content: &str,
     replacement: &str
 ) -> Result<String, StateError> {
-    if rule.use_xpath() {
-        return Err(StateError::XPathNotImplemented {
-            rule: rule.name.clone(),
-        });
+    if let Some(xpath) = &rule.xpath {
+        let document = Parser::default().parse_string(content).map_err(|error| {
+            StateError::WriteFailed { path: path.to_path_buf(), reason: error.to_string() }
+        })?;
+        let mut nodes = document.as_node().findnodes(xpath).map_err(|_| {
+            StateError::WriteFailed { path: path.to_path_buf(), reason: "XPath did not match".to_owned() }
+        })?;
+        let node = nodes.first_mut().ok_or_else(|| StateError::WriteFailed {
+            path: path.to_path_buf(),
+            reason: "XPath did not match".to_owned()
+        })?;
+        node.set_content(replacement).map_err(|error| StateError::WriteFailed {
+            path: path.to_path_buf(),
+            reason: error.to_string()
+        })?;
+        return Ok(document.to_string_with_options(SaveOptions::default()));
     }
 
     let regex: &Regex = rule.version_regex.as_ref().ok_or_else(|| {
@@ -257,4 +262,14 @@ fn replace_version(
     result.push_str(&content[capture.end()..]);
 
     return Ok(result);
+}
+
+fn format_matches(format: &str, value: &str) -> bool {
+    let escaped = regex::escape(format)
+        .replace(r"\{#id\}", r"[^-]+")
+        .replace(r"\{#numeric-version\}", r"\d+\.\d+\.\d+")
+        .replace(r"\{#snapshot\}", r"[A-Za-z0-9._-]+");
+    Regex::new(&format!("^{escaped}$"))
+        .map(|regex| regex.is_match(value.trim()))
+        .unwrap_or(false)
 }
