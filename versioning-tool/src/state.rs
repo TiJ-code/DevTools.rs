@@ -266,10 +266,17 @@ fn replace_version(
 }
 
 fn format_matches(format: &str, value: &str) -> bool {
-    let escaped = regex::escape(format)
-        .replace(r"\{#id\}", r"[^-]+")
-        .replace(r"\{#numeric-version\}", r"\d+\.\d+\.\d+")
-        .replace(r"\{#snapshot\}", r"[A-Za-z0-9._-]+");
+    let escaped = format
+        .replace("{#id}", "ZZIDZZ")
+        .replace("{#numeric-version}", "ZZVERSIONZZ")
+        .replace("{!#snapshot}", "ZZSNAPSHOTZZ")
+        .replace("{#snapshot}", "ZZSNAPSHOT_VALUEZZ");
+    let escaped = regex::escape(&escaped)
+        .replace("ZZIDZZ", r"[^-]+")
+        .replace("ZZVERSIONZZ", r"\d+\.\d+\.\d+")
+        .replace("ZZSNAPSHOTZZ", "SNAPSHOT")
+        .replace("ZZSNAPSHOT_VALUEZZ", r"[A-Za-z0-9._-]+");
+    let escaped = escaped.replace(r"\[", "(?:").replace(r"\]", ")?");
     Regex::new(&format!("^{escaped}$"))
         .map(|regex| regex.is_match(value.trim()))
         .unwrap_or(false)
@@ -277,7 +284,16 @@ fn format_matches(format: &str, value: &str) -> bool {
 
 fn xpath_regex(xpath: &str) -> Option<Regex> {
     let segments = xpath.split('/').filter(|segment| !segment.is_empty()).collect::<Vec<_>>();
-    if segments.is_empty() || segments.iter().any(|segment| !segment.chars().all(|character| character.is_ascii_alphanumeric() || character == '_' || character == '-')) {
+    
+    let valid_characters: bool = segments
+        .iter()
+        .any(|segment| !segment
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || 
+                character == '_' ||
+                character == '-'));
+    
+    if segments.is_empty() || valid_characters {
         return None;
     }
 
@@ -293,4 +309,28 @@ fn xpath_regex(xpath: &str) -> Option<Regex> {
         }
     }
     Regex::new(&pattern).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_matches, xpath_regex};
+
+    #[test]
+    fn matches_phase_formats_with_optional_snapshot() {
+        let format = "{#id}-{#numeric-version}[-{!#snapshot}]";
+
+        assert!(format_matches(format, "alpha-1.2.3"));
+        assert!(format_matches(format, "alpha-1.2.3-SNAPSHOT"));
+        assert!(!format_matches(format, "beta-1.2"));
+    }
+
+    #[test]
+    fn supports_simple_element_xpath() {
+        let regex = xpath_regex("/project/version").expect("valid XPath");
+        let captures = regex
+            .captures("<project><version>1.2.3</version></project>")
+            .expect("matching XML");
+
+        assert_eq!(&captures[1], "1.2.3");
+    }
 }

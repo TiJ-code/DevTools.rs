@@ -163,7 +163,9 @@ fn main() -> ExitCode {
 
 fn print_usage() {
     eprintln!("usage: versioning-tool <config.xml> [option] [args...]");
-    eprintln!("options: --release | --bump <major|minor|patch> | --phase <id|next>");
+    eprintln!("options: --release");
+    eprintln!("         --phase <id|next> [--force]");
+    eprintln!("         --bump <major|minor|patch>");
     eprintln!("         --format <display|file> | --string <component>");
     eprintln!("         --set <phase-id> <version> <true|false>");
     eprintln!("         --help");
