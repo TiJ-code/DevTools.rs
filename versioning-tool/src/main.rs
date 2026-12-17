@@ -21,6 +21,11 @@ fn main() -> ExitCode {
 
     let command = args.next();
 
+    if matches!(command.as_deref(), Some("--help" | "-h")) {
+        print_usage();
+        return ExitCode::SUCCESS;
+    }
+
     let config = match load_file(&config_path) {
         Ok(config) => config,
         Err(error) => {
@@ -63,15 +68,26 @@ fn main() -> ExitCode {
             let Some(target) = args.next() else {
                 return usage_error("missing phase id");
             };
+            let force = args.next().as_deref() == Some("--force");
             let phase_id = if target == "next" {
-                current.phase.next_phase_id.as_deref().unwrap_or(&current.phase.id)
+                let Some(next) = current.phase.next_phase_id.as_deref() else {
+                    return usage_error("current phase has no next phase");
+                };
+                next
             } else {
                 target.as_str()
             };
+            if target != "next" && !force && Some(phase_id) != current.phase.next_phase_id.as_deref() {
+                return usage_error("entering a non-next phase requires --force");
+            }
             config
                 .phase(phase_id)
                 .cloned()
-                .map(|phase| VersionState { phase, ..current })
+                .map(|phase| VersionState {
+                    phase,
+                    numeric: NumericVersion::new(1, 0, 0),
+                    snapshot: true
+                })
                 .ok_or_else(|| format!("unknown phase: {phase_id}"))
         }
         "--format" => {
@@ -141,10 +157,11 @@ fn main() -> ExitCode {
 }
 
 fn print_usage() {
-    eprintln!("usage: versioning-tool <config.xml> [option] [args...] [project-root]");
+    eprintln!("usage: versioning-tool <config.xml> [option] [args...]");
     eprintln!("options: --release | --bump <major|minor|patch> | --phase <id|next>");
     eprintln!("         --format <display|file> | --string <component>");
     eprintln!("         --set <phase-id> <version> <true|false>");
+    eprintln!("         --help");
 }
 
 fn usage_error(message: &str) -> ExitCode {
