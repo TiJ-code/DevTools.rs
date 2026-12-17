@@ -17,6 +17,11 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
 
+    if matches!(config_path.as_str(), "--help" | "-h") {
+        print_usage();
+        return ExitCode::SUCCESS;
+    }
+
     let config_path: PathBuf = PathBuf::from(config_path);
 
     let command = args.next();
