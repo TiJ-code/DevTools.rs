@@ -1,11 +1,8 @@
 use std::env::Args;
 use std::{env, path::PathBuf, process::ExitCode};
-use crate::config::load_file;
-use crate::state::VersionStore;
+use versioning_tool::config::load_file;
+use versioning_tool::state::VersionStore;
 use versioning_api::{render, NumericVersion, RenderFormat, VersionState};
-
-mod config;
-mod state;
 
 fn main() -> ExitCode {
     let mut args: Args = env::args();
