@@ -1,9 +1,13 @@
 use crate::config::ConfigError;
+use quick_xml::{events::{BytesText, Event}, Reader, Writer};
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 use thiserror::Error;
 use versioning_api::{render, NumericVersion, RenderFormat, VersionState, VersioningConfig, VersioningRule};
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug, Error)]
 pub enum StateError {
@@ -178,13 +182,7 @@ fn extract_version(
     content: &str
 ) -> Result<String, StateError> {
     if let Some(xpath) = &rule.xpath {
-        let regex = xpath_regex(xpath).ok_or_else(|| StateError::VersionNotFound {
-            path: path.to_path_buf()
-        })?;
-        let captures = regex.captures(content).ok_or_else(|| StateError::VersionNotFound {
-            path: path.to_path_buf()
-        })?;
-        let value = captures.get(1).map(|capture| capture.as_str().to_owned()).ok_or_else(|| {
+        let value = xml_value_at_xpath(xpath, content).ok_or_else(|| {
             StateError::VersionNotFound { path: path.to_path_buf() }
         })?;
         return Ok(format!("{}{}{}", rule.xpath_prefix.as_deref().unwrap_or(""), value, rule.xpath_uri.as_deref().unwrap_or("")));
@@ -217,23 +215,10 @@ fn replace_version(
     replacement: &str
 ) -> Result<String, StateError> {
     if let Some(xpath) = &rule.xpath {
-        let regex = xpath_regex(xpath).ok_or_else(|| StateError::WriteFailed {
+        return replace_xml_value(xpath, content, replacement).ok_or_else(|| StateError::WriteFailed {
             path: path.to_path_buf(),
-            reason: "unsupported XPath expression".to_owned()
-        })?;
-        let captures = regex.captures(content).ok_or_else(|| StateError::WriteFailed {
-            path: path.to_path_buf(),
-            reason: "XPath did not match".to_owned()
-        })?;
-        let capture = captures.get(1).ok_or_else(|| StateError::WriteFailed {
-            path: path.to_path_buf(),
-            reason: "XPath did not capture text".to_owned()
-        })?;
-        let mut result = String::with_capacity(content.len() + replacement.len());
-        result.push_str(&content[..capture.start()]);
-        result.push_str(replacement);
-        result.push_str(&content[capture.end()..]);
-        return Ok(result);
+            reason: "XPath did not match a text element".to_owned()
+        });
     }
 
     let regex: &Regex = rule.version_regex.as_ref().ok_or_else(|| {
@@ -265,6 +250,61 @@ fn replace_version(
     return Ok(result);
 }
 
+fn xpath_segments(xpath: &str) -> Option<Vec<String>> {
+    let segments = xpath.split('/').filter(|segment| !segment.is_empty()).collect::<Vec<_>>();
+    (!segments.is_empty() && segments.iter().all(|segment| {
+        segment.chars().all(|character| character.is_ascii_alphanumeric() || character == '_' || character == '-')
+    })).then_some(segments.into_iter().map(str::to_owned).collect())
+}
+
+fn xml_value_at_xpath(xpath: &str, content: &str) -> Option<String> {
+    let segments = xpath_segments(xpath)?;
+    let mut reader = Reader::from_str(content);
+    let mut stack = Vec::new();
+    let mut value = None;
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(event) => stack.push(event.name().as_ref().to_owned()),
+            Event::Text(event) if stack == segments => {
+                value = Some(quick_xml::escape::unescape(
+                    event.as_ref()
+                ).ok()?.into_owned())
+            }
+            Event::End(_) => { stack.pop(); }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    value
+}
+
+fn replace_xml_value(xpath: &str, content: &str, replacement: &str) -> Option<String> {
+    let segments = xpath_segments(xpath)?;
+    let mut reader = Reader::from_str(content);
+    let mut writer = Writer::new(Vec::with_capacity(content.len() + replacement.len()));
+    let mut stack = Vec::new();
+    let mut replaced = false;
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(event) => {
+                stack.push(event.name().as_ref().to_owned());
+                writer.write_event(Event::Start(event)).ok()?;
+            }
+            Event::Text(_) if !replaced && stack == segments => {
+                writer.write_event(Event::Text(BytesText::new(replacement))).ok()?;
+                replaced = true;
+            }
+            Event::End(event) => {
+                writer.write_event(Event::End(event)).ok()?;
+                stack.pop();
+            }
+            Event::Eof => break,
+            event => writer.write_event(event).ok()?,
+        }
+    }
+    replaced.then(|| String::from_utf8(writer.into_inner()).ok()).flatten()
+}
+
 fn format_matches(format: &str, value: &str) -> bool {
     let escaped = format
         .replace("{#id}", "ZZIDZZ")
@@ -280,57 +320,4 @@ fn format_matches(format: &str, value: &str) -> bool {
     Regex::new(&format!("^{escaped}$"))
         .map(|regex| regex.is_match(value.trim()))
         .unwrap_or(false)
-}
-
-fn xpath_regex(xpath: &str) -> Option<Regex> {
-    let segments = xpath.split('/').filter(|segment| !segment.is_empty()).collect::<Vec<_>>();
-    
-    let valid_characters: bool = segments
-        .iter()
-        .any(|segment| !segment
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || 
-                character == '_' ||
-                character == '-'));
-    
-    if segments.is_empty() || valid_characters {
-        return None;
-    }
-
-    let mut pattern = String::from("(?s)");
-    for (index, segment) in segments.iter().enumerate() {
-        pattern.push_str(&format!(r"<{}\b[^>]*>", regex::escape(segment)));
-        if index + 1 == segments.len() {
-            pattern.push_str(r"\s*([^<]*?)\s*</");
-            pattern.push_str(&regex::escape(segment));
-            pattern.push('>');
-        } else {
-            pattern.push_str(".*?");
-        }
-    }
-    Regex::new(&pattern).ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{format_matches, xpath_regex};
-
-    #[test]
-    fn matches_phase_formats_with_optional_snapshot() {
-        let format = "{#id}-{#numeric-version}[-{!#snapshot}]";
-
-        assert!(format_matches(format, "alpha-1.2.3"));
-        assert!(format_matches(format, "alpha-1.2.3-SNAPSHOT"));
-        assert!(!format_matches(format, "beta-1.2"));
-    }
-
-    #[test]
-    fn supports_simple_element_xpath() {
-        let regex = xpath_regex("/project/version").expect("valid XPath");
-        let captures = regex
-            .captures("<project><version>1.2.3</version></project>")
-            .expect("matching XML");
-
-        assert_eq!(&captures[1], "1.2.3");
-    }
 }
